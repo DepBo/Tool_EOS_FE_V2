@@ -102,6 +102,7 @@
       cloudSyncStatus='synced';
     }catch{cloudSyncStatus='offline';}
     syncNotesWithCloud().catch(()=>{});
+    syncAnswerOverridesFromCloud().catch(()=>{});
   }
   async function fetchQuestionLeaderboard(examId,qIndex){
     const key=examId+':'+qIndex;
@@ -362,16 +363,72 @@
       if(session)renderSession();
     }
   }
+  async function applyAnswerOverrideLocally(examId,questionIndex,answerStr,updatedBy='',updatedAt=new Date().toISOString(),force=false){
+    const answer=answerStr?C.letters(answerStr):null;
+    const ts=Date.parse(updatedAt)||Date.now();
+    const targets=[...exams];
+    if(session?.exam&&!targets.includes(session.exam))targets.push(session.exam);
+    let anyChanged=false;
+    for(const ex of targets){
+      let exChanged=false;
+      for(const item of ex.questions||[]){
+        const ref=starIdentity(ex,item);
+        if(ref.examId!==examId||ref.questionIndex!==questionIndex)continue;
+        const prevTs=item.manualConfirmedAt?(Date.parse(item.manualConfirmedAt)||0):0;
+        if(!force&&prevTs>=ts)continue;
+        item.answer=answer;
+        item.answerMethod='manual';
+        item.community={...item.community,status:answer?'manual':'unknown',verified:false};
+        item.manualConfirmedAt=updatedAt;
+        item.manualUpdatedBy=updatedBy||'';
+        item.type=answer?.length>1?'multi':'single';
+        if(answer)for(const a of answer)if(!item.options.includes(a))item.options.push(a);
+        exChanged=true;
+      }
+      if(exChanged){
+        ex.unknown=(ex.questions||[]).filter(x=>!x.answer).length;
+        anyChanged=true;
+        if(!embedded&&db&&exams.includes(ex))await put('exams',ex).catch(()=>{});
+      }
+    }
+    return anyChanged;
+  }
+  async function pushAnswerOverrideToCloud(examId,questionIndex,answerStr,updatedBy,updatedAt){
+    if(embedded)return false;
+    try{
+      await supaFetch('/question_overrides?on_conflict=exam_id,question_index',{method:'POST',headers:{'Prefer':'resolution=merge-duplicates,return=minimal'},body:JSON.stringify({exam_id:examId,question_index:Number(questionIndex),answer:String(answerStr||'').slice(0,20),updated_by:String(updatedBy||'').slice(0,60),updated_at:updatedAt})});
+      return true;
+    }catch{return false;}
+  }
+  async function syncAnswerOverridesFromCloud(onlyExamIds=null){
+    if(embedded)return false;
+    try{
+      let path='/question_overrides?select=exam_id,question_index,answer,updated_by,updated_at&limit=10000';
+      if(Array.isArray(onlyExamIds)&&onlyExamIds.length){
+        const unique=[...new Set(onlyExamIds.filter(Boolean))];
+        if(!unique.length)return false;
+        path='/question_overrides?exam_id=in.('+unique.map(id=>encodeURIComponent(id)).join(',')+')&select=exam_id,question_index,answer,updated_by,updated_at&limit=5000';
+      }
+      const rows=await supaFetch(path);
+      if(!Array.isArray(rows)||!rows.length)return false;
+      let changed=false;
+      for(const r of rows){
+        if(await applyAnswerOverrideLocally(r.exam_id,Number(r.question_index),r.answer||'',r.updated_by||'',r.updated_at||new Date().toISOString(),false))changed=true;
+      }
+      if(changed){
+        if(session&&document.activeElement?.id!=='noteInput')renderSession();
+        else if(!session&&view==='library')renderLibrary();
+      }
+      return changed;
+    }catch{return false;}
+  }
   async function applyAiAnswer(exam,q,answerStr){
     const answer=C.letters(answerStr);if(!answer)return;
-    q.answer=answer;q.answerMethod='manual';q.community={...q.community,status:'manual',verified:false};q.manualConfirmedAt=new Date().toISOString();q.type=answer.length>1?'multi':'single';for(const a of answer)if(!q.options.includes(a))q.options.push(a);
-    exam.unknown=exam.questions.filter(x=>!x.answer).length;
-    if(!embedded){
-      const source=q.sourceExamId?exams.find(e=>e.id===q.sourceExamId):null;
-      if(source){const original=source.questions.find(x=>x.index===starIdentity(exam,q).questionIndex);if(original){Object.assign(original,{answer:q.answer,answerMethod:q.answerMethod,community:q.community,manualConfirmedAt:q.manualConfirmedAt,type:q.type,options:q.options});source.unknown=source.questions.filter(x=>!x.answer).length;await put('exams',source);}}
-      else await put('exams',exam);
-    }
-    await saveSession();renderSession();notify('Đã áp dụng đáp án AI ('+answer.join(', ')+') cho '+q.label+'.');
+    const ref=starIdentity(exam,q),nowIso=new Date().toISOString(),by=nickname();
+    await applyAnswerOverrideLocally(ref.examId,ref.questionIndex,answer.join(','),by,nowIso,true);
+    const synced=await pushAnswerOverrideToCloud(ref.examId,ref.questionIndex,answer.join(','),by,nowIso);
+    await saveSession();renderSession();
+    notify('Đã áp dụng đáp án AI ('+answer.join(', ')+') cho '+q.label+(synced?' · đã đồng bộ Cloud cho mọi người.':' (đã lưu trên máy).'));
   }
   function bindNotePanel(e,q){const ta=$('noteInput');if(!ta)return;const status=$('noteStatus');const autosize=()=>{ta.style.height='auto';ta.style.height=Math.min(320,Math.max(88,ta.scrollHeight))+'px';};autosize();
     const flush=()=>{clearTimeout(noteSaveTimer);noteSaveTimer=null;if(setNote(e,q,ta.value)&&status)status.textContent=noteStatusText(noteKeyOf(e,q));syncNoteIndicators();};
@@ -688,7 +745,7 @@
         if(autoResume){launch(saved);return;}
         openModal(`<h2>Tiếp tục lượt đang học?</h2><p>${esc(exam.title)} · ${mode==='eos'?'EOS':'Luyện tập'}${saved.shuffled?' · Đảo câu hỏi':''}<br>Đã chọn ${Object.keys(saved.answers).length}/${exam.questions.length} câu · ${time(saved.elapsedBase)}</p><div class="modal-actions"><button id="restartSaved">Làm lượt mới</button><button class="primary" id="resumeSaved">Tiếp tục</button></div>`);bind('restartSaved',()=>launch(null));bind('resumeSaved',()=>launch(saved));
       }else launch(null);
-      function launch(previous){closeModal();clearTimeout(autoTimer);clearInterval(timer);questionTimerKey=null;questionReadyAt=null;navLockUntil=0;lastSpeedResult=null;const useShuffle=!previous&&mode==='practice'&&Boolean(shuffle)&&exam.questions.length>1;const order=useShuffle?shuffledOrder(exam.questions.length):null;session=previous?{...previous,exam,order:previous.order||null,shuffled:Boolean(previous.shuffled),current:initialIndex??previous.current,resumedAt:Date.now(),running:true,filter:'all',streak:previous.streak||0,maxStreak:previous.maxStreak||0}:{exam,mode,order,shuffled:useShuffle,answers:{},checked:{},current:initialIndex??(order?order[0]:0),filter:'all',submitted:false,elapsedBase:0,resumedAt:Date.now(),running:true,recorded:false,zoom:false,streak:0,maxStreak:0};renderSession();timer=setInterval(()=>{if($('clock'))$('clock').textContent=time(elapsed());},1000);}
+      function launch(previous){closeModal();clearTimeout(autoTimer);clearInterval(timer);questionTimerKey=null;questionReadyAt=null;navLockUntil=0;lastSpeedResult=null;const useShuffle=!previous&&mode==='practice'&&Boolean(shuffle)&&exam.questions.length>1;const order=useShuffle?shuffledOrder(exam.questions.length):null;session=previous?{...previous,exam,order:previous.order||null,shuffled:Boolean(previous.shuffled),current:initialIndex??previous.current,resumedAt:Date.now(),running:true,filter:'all',streak:previous.streak||0,maxStreak:previous.maxStreak||0}:{exam,mode,order,shuffled:useShuffle,answers:{},checked:{},current:initialIndex??(order?order[0]:0),filter:'all',submitted:false,elapsedBase:0,resumedAt:Date.now(),running:true,recorded:false,zoom:false,streak:0,maxStreak:0};renderSession();const srcIds=[...new Set((exam.questions||[]).map(q=>starIdentity(exam,q).examId))];syncAnswerOverridesFromCloud(srcIds).catch(()=>{});timer=setInterval(()=>{if($('clock'))$('clock').textContent=time(elapsed());},1000);}
     }catch(err){notify('Không mở được bài: '+(err?.message||err));}
   }
   function indices(){if(!session)return [];return sessionOrder(session).filter(i=>{const q=session.exam.questions[i];if(session.filter==='all')return true;if(session.filter==='starred')return hasStar(session.exam,q);const checked=session.submitted||session.checked[q.index];if(session.filter==='wrong')return checked&&C.grade(q,session.answers[q.index])==='wrong';if(session.filter==='unknown')return !q.answer;return !(session.answers[q.index]?.length);});}
@@ -811,22 +868,20 @@
     }
     return `<div class="ai-bar"><button id="askAiBtn" type="button" class="ai-trigger">🤖 Hỏi AI kiểm tra câu này</button>${err?`<span class="small ai-err">${esc(err)}</span>`:''}</div>`;
   }
-  function feedbackHTML(q,status){const label=status==='correct'?'Chính xác. Tiếp tục nào!':status==='wrong'?'Chưa đúng — cùng xem lại.':'Câu này chưa có đáp án để chấm.';const answer=q.answer?q.answer.join(', '):'Chưa xác định';const counts=Object.entries(q.community.counts).map(([k,v])=>k+': '+v).join(' · ');return `<section class="answer-feedback ${status}"><div class="row space"><h3>${label}</h3>${!session.submitted?'<button id="resetQuestion" class="text-btn">Làm lại câu · R</button>':''}</div><p>${q.answer?'Đáp án trong dữ liệu: <strong>'+answer+'</strong>. ':''}${q.community.verified?'Đã đánh dấu xác minh trong dữ liệu.':q.answerMethod==='manual'?'Đáp án do bạn xác nhận trong thư viện.':'Tham khảo từ dữ liệu cộng đồng; chưa được xác minh.'}</p>${counts?'<p class="muted">Số người chọn: '+esc(counts)+'</p>':''}${q.explanation?'<p style="margin-top:10px">'+esc(q.explanation)+'</p>':''}${aiBoxHTML(session.exam,q)}<button id="toggleDiscussion" class="text-btn" style="margin-top:12px">Xem / ẩn bình luận và ảnh thảo luận</button><div id="discussion" class="comments-panel"><h4>BÌNH LUẬN TRONG DỮ LIỆU</h4>${q.comments.length?q.comments.slice(0,30).map(c=>'<div class="comment"><strong>'+esc(c.author||'Bình luận')+'</strong>'+esc(c.text)+'</div>').join(''):'<p class="small">Không có bình luận.</p>'}${q.comments.length>30?'<p class="small">Hiển thị 30/'+q.comments.length+' bình luận. Toàn bộ vẫn có trong manifest.</p>':''}${q.full?'<img id="fullReviewImage" class="full-image" alt="Ảnh ghép và bình luận gốc">':''}</div></section>`;}
+  function feedbackHTML(q,status){const label=status==='correct'?'Chính xác. Tiếp tục nào!':status==='wrong'?'Chưa đúng — cùng xem lại.':'Câu này chưa có đáp án để chấm.';const answer=q.answer?q.answer.join(', '):'Chưa xác định';const counts=Object.entries(q.community.counts).map(([k,v])=>k+': '+v).join(' · ');const sourceNote=q.community.verified?'Đã đánh dấu xác minh trong dữ liệu.':q.answerMethod==='manual'?(q.manualUpdatedBy?'Đáp án do '+esc(q.manualUpdatedBy)+' cập nhật (đồng bộ Cloud).':'Đáp án do bạn xác nhận trong thư viện.'):'Tham khảo từ dữ liệu cộng đồng; chưa được xác minh.';return `<section class="answer-feedback ${status}"><div class="row space"><h3>${label}</h3>${!session.submitted?'<button id="resetQuestion" class="text-btn">Làm lại câu · R</button>':''}</div><p>${q.answer?'Đáp án trong dữ liệu: <strong>'+answer+'</strong>. ':''}${sourceNote}</p>${counts?'<p class="muted">Số người chọn: '+esc(counts)+'</p>':''}${q.explanation?'<p style="margin-top:10px">'+esc(q.explanation)+'</p>':''}${aiBoxHTML(session.exam,q)}<button id="toggleDiscussion" class="text-btn" style="margin-top:12px">Xem / ẩn bình luận và ảnh thảo luận</button><div id="discussion" class="comments-panel"><h4>BÌNH LUẬN TRONG DỮ LIỆU</h4>${q.comments.length?q.comments.slice(0,30).map(c=>'<div class="comment"><strong>'+esc(c.author||'Bình luận')+'</strong>'+esc(c.text)+'</div>').join(''):'<p class="small">Không có bình luận.</p>'}${q.comments.length>30?'<p class="small">Hiển thị 30/'+q.comments.length+' bình luận. Toàn bộ vẫn có trong manifest.</p>':''}${q.full?'<img id="fullReviewImage" class="full-image" alt="Ảnh ghép và bình luận gốc">':''}</div></section>`;}
   function editAnswer(){
     if(!session||session.mode!=='practice'||session.submitted)return;
     const q=session.exam.questions[session.current];clearTimeout(autoTimer);
-    openModal('<span class="eyebrow">ĐÁP ÁN BẠN XÁC NHẬN</span><h2>'+q.label+' · Xác nhận đáp án</h2><p>Nếu bộ đề cũ chỉ có bình luận trong ảnh, nhập đáp án bạn đã đối chiếu tại đây. Có thể nhập nhiều lựa chọn như A,C. Trang sẽ lưu vào thư viện của trình duyệt.</p><label class="form-field">Đáp án A–F<input id="manualAnswer" maxlength="20" value="'+esc((q.answer||[]).join(','))+'" placeholder="Ví dụ: B hoặc A,C"></label><div class="modal-actions"><button id="cancelManual">Đóng</button><button id="saveManual" class="primary">Lưu đáp án</button></div>');
+    openModal('<span class="eyebrow">ĐÁP ÁN XÁC NHẬN CHUNG</span><h2>'+q.label+' · Xác nhận / sửa đáp án</h2><p>Nhập đáp án đúng bạn đã đối chiếu (có thể nhập nhiều lựa chọn như A,C). Đáp án mới sẽ được lưu vào đề và đồng bộ lên Supabase Cloud cho mọi người.</p><label class="form-field">Đáp án A–F<input id="manualAnswer" maxlength="20" value="'+esc((q.answer||[]).join(','))+'" placeholder="Ví dụ: B hoặc A,C"></label><div class="modal-actions"><button id="cancelManual">Đóng</button><button id="saveManual" class="primary">Lưu đáp án</button></div>');
     bind('cancelManual',closeModal);bind('saveManual',async()=>{
       const value=$('manualAnswer').value.trim(),answer=C.letters(value);
       if(value&&!answer){notify('Nhập chữ A–F, ví dụ B hoặc A,C. Để trống để đánh dấu chưa rõ.');return;}
-      q.answer=answer;q.answerMethod='manual';q.community={...q.community,status:answer?'manual':'unknown',verified:false};q.manualConfirmedAt=new Date().toISOString();q.type=answer?.length>1?'multi':'single';if(answer)for(const a of answer)if(!q.options.includes(a))q.options.push(a);
-      session.exam.unknown=session.exam.questions.filter(x=>!x.answer).length;delete session.checked[q.index];
-      if(!embedded){
-        const source=q.sourceExamId?exams.find(e=>e.id===q.sourceExamId):null;
-        if(source){const original=source.questions.find(x=>x.index===starIdentity(session.exam,q).questionIndex);if(original){Object.assign(original,{answer:q.answer,answerMethod:q.answerMethod,community:q.community,manualConfirmedAt:q.manualConfirmedAt,type:q.type,options:q.options});source.unknown=source.questions.filter(x=>!x.answer).length;await put('exams',source);}}
-        else await put('exams',session.exam);
-      }
-      await saveSession();closeModal();renderSession();notify('Đã lưu đáp án '+q.label+' trong thư viện.');
+      const ref=starIdentity(session.exam,q),nowIso=new Date().toISOString(),by=nickname(),ansStr=answer?answer.join(','):'';
+      await applyAnswerOverrideLocally(ref.examId,ref.questionIndex,ansStr,by,nowIso,true);
+      delete session.checked[q.index];
+      const synced=await pushAnswerOverrideToCloud(ref.examId,ref.questionIndex,ansStr,by,nowIso);
+      await saveSession();closeModal();renderSession();
+      notify('Đã cập nhật đáp án '+q.label+(synced?' · đã đồng bộ Cloud cho mọi người.':' (đã lưu trên máy).'));
     });
   }
   function choose(letter){if(!session)return;const q=session.exam.questions[session.current];if(feedbackVisible(q)||!q.options.includes(letter))return;session.answers[q.index]=C.selection(session.exam,q,letter,session.answers[q.index]);renderSession();saveSession().catch(()=>{});}
