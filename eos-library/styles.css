@@ -312,3 +312,12 @@ html[data-theme="dark"] .exam-random-toggle:hover{border-color:#3a594b}
 
 .question-image.can-pan{cursor:grab}
 .question-image.panning{cursor:grabbing;user-select:none}
+
+.shuffle-opt-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:14px 0 0;padding:11px 14px;border-radius:10px;border:1px solid var(--border);background:#f5f9f6;cursor:pointer;user-select:none}
+.shuffle-opt-bar strong{font-size:13px}
+.shuffle-opt-bar .mode-switch{padding:0;margin:0}
+html[data-theme="dark"] .shuffle-opt-bar{background:#182420;border-color:#2b3d35}
+.opt-shuffle-btn{padding:5px 10px;border-radius:8px;font-size:12px;font-weight:600;border:1px solid var(--border);background:transparent;color:var(--muted)}
+.opt-shuffle-btn:hover:not(:disabled){color:var(--ink)}
+.opt-shuffle-btn.active{background:var(--mint);border-color:#8ec4aa;color:var(--green)}
+html[data-theme="dark"] .opt-shuffle-btn.active{background:#173629;border-color:#2d6e53;color:#7ee0b6}
