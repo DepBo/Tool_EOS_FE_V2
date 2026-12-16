@@ -461,12 +461,13 @@
   function displayToOrigLetter(s,q,letter){const p=optionMapFor(s,q);if(!p)return letter;const idx=letter.charCodeAt(0)-65;return idx>=0&&idx<p.length?p[idx]:letter;}
   function origToDisplayLetter(s,q,orig){const p=optionMapFor(s,q);if(!p)return orig;const idx=p.indexOf(orig);return idx>=0?String.fromCharCode(65+idx):orig;}
   function ocrCacheKey(exam,q){const ref=starIdentity(exam,q);return ref.examId+':'+ref.questionIndex+':'+(q.image||'');}
-  async function prepareAllShuffledOptions(exam,existingMaps={}){
+  async function prepareAllShuffledOptions(exam,existingMaps={},forceReshuffle=false){
     if(embedded||!window.LocalOptionShuffler)return null;
     const questions=exam?.questions||[];
     const total=questions.length;
     if(!total)return {};
-    const maps={...(existingMaps||{})};
+    const prevMaps=existingMaps||{};
+    const maps=forceReshuffle?{}:{...prevMaps};
     let cancelled=false,done=0,shuffledCount=0,keptCount=0;
     const allCached=questions.every(q=>window.LocalOptionShuffler.getCachedLayout(ocrCacheKey(exam,q)));
     openModal(`<span class="eyebrow">OCR CỤC BỘ · 0 TOKEN AI</span><h2 style="font-size:20px">🔀 Đang đảo đáp án toàn bộ đề…</h2><p id="ocrPrepSub">${allCached?'Đã có bộ nhớ đệm OCR, đang ghép sẵn ảnh đảo cho cả đề…':'Đang quét OCR trên máy bạn (lần đầu mất vài giây, lần sau sẽ nhanh tức thì nhờ cache).'}</p><div class="ocr-prep-row"><progress id="ocrPrepBar" class="progressbar" max="${total}" value="0"></progress><strong id="ocrPrepPct" class="ocr-prep-pct">0%</strong></div><p id="ocrPrepDetail" class="small muted">Đang khởi tạo bộ quét OCR cục bộ… (0/${total} câu)</p><div class="modal-actions"><button id="cancelOcrPrep" type="button">Hủy</button></div>`);
@@ -494,7 +495,8 @@
               if(!layout||!layout.ok||layout.letters.length<2){
                 maps[mapKey]=false;keptCount++;
               }else{
-                const perm=Array.isArray(maps[mapKey])&&maps[mapKey].length===layout.letters.length?maps[mapKey]:window.LocalOptionShuffler.makeShuffledPermutation(layout.letters);
+                const prevPerm=Array.isArray(prevMaps[mapKey])?prevMaps[mapKey]:null;
+                const perm=!forceReshuffle&&Array.isArray(maps[mapKey])&&maps[mapKey].length===layout.letters.length?maps[mapKey]:window.LocalOptionShuffler.makeShuffledPermutation(layout.letters,prevPerm);
                 maps[mapKey]=perm;
                 const uKey=exam.id+':'+q.index+':'+perm.join('');
                 if(!shuffledUrls.has(uKey)){
@@ -975,7 +977,7 @@
     if($('fullReviewImage'))mountImage($('fullReviewImage'),e,q.full,token,null,q);
     if(s.mode==='practice'){updateMiniLeaderboardDOM(e.id,q.index);fetchQuestionLeaderboard(e.id,q.index);}
     app.querySelectorAll('[data-option]').forEach(b=>b.onclick=()=>choose(b.dataset.option));app.querySelectorAll('[data-jump]').forEach(b=>b.onclick=()=>jump(Number(b.dataset.jump)));
-    bind('toggleTheme',toggleTheme);bind('toggleSound',toggleSound);bind('toggleShuffleOptions',async()=>{if(s.shuffleOptions){s.shuffleOptions=false;saveSession().catch(()=>{});renderSession();return;}const built=await prepareAllShuffledOptions(e,s.optionMaps||{});if(!built)return;closeModal();s.shuffleOptions=true;s.optionMaps=built;saveSession().catch(()=>{});renderSession();});bind('toggleNote',()=>toggleNotePanel());bindNotePanel(e,q);bind('toggleStar',()=>toggleStar(e,q).catch(err=>notify(err.message)));bind('editAnswer',editAnswer);bind('exitSession',exitSession);bind('previous',()=>navigate(-1));bind('next',()=>{if(s.mode==='practice'&&!s.submitted)checkAnswer();else navigate(1);});bind('checkAnswer',checkAnswer);bind('zoomQuestion',()=>{applyQuestionZoom(Math.abs(getZoomScale(s)-1)>0.005?1:1.5);});bindQuestionZoom();bind('submit',()=>s.submitted?showResult():confirmSubmit());bind('restart',()=>{if(confirm('Bắt đầu lượt mới cho bộ đề này?')){session.running=false;startSession(e,s.mode,true,false,null,Boolean(s.shuffled),Boolean(s.shuffleOptions));}});bind('resetQuestion',resetQuestion);
+    bind('toggleTheme',toggleTheme);bind('toggleSound',toggleSound);bind('toggleShuffleOptions',async()=>{if(s.shuffleOptions){s.shuffleOptions=false;saveSession().catch(()=>{});renderSession();return;}const built=await prepareAllShuffledOptions(e,s.optionMaps||{},true);if(!built)return;closeModal();s.shuffleOptions=true;s.optionMaps=built;saveSession().catch(()=>{});renderSession();});bind('toggleNote',()=>toggleNotePanel());bindNotePanel(e,q);bind('toggleStar',()=>toggleStar(e,q).catch(err=>notify(err.message)));bind('editAnswer',editAnswer);bind('exitSession',exitSession);bind('previous',()=>navigate(-1));bind('next',()=>{if(s.mode==='practice'&&!s.submitted)checkAnswer();else navigate(1);});bind('checkAnswer',checkAnswer);bind('zoomQuestion',()=>{applyQuestionZoom(Math.abs(getZoomScale(s)-1)>0.005?1:1.5);});bindQuestionZoom();bind('submit',()=>s.submitted?showResult():confirmSubmit());bind('restart',()=>{if(confirm('Bắt đầu lượt mới cho bộ đề này?')){session.running=false;startSession(e,s.mode,true,false,null,Boolean(s.shuffled),Boolean(s.shuffleOptions));}});bind('resetQuestion',resetQuestion);
     bind('questionType',()=>{if(isReview)return;q.type=q.type==='multi'?'single':'multi';s.answers[q.index]=[];renderSession();saveSession().catch(()=>{});});
     $('optionCount').onchange=evt=>{const n=Number(evt.target.value);if(q.answer?.some(x=>x.charCodeAt(0)-65>=n)){notify('Không thể bỏ phương án có trong đáp án của manifest.');renderSession();return;}q.options=Array.from({length:n},(_,i)=>String.fromCharCode(65+i));s.answers[q.index]=(s.answers[q.index]||[]).filter(x=>q.options.includes(x));renderSession();};
     $('questionFilter').onchange=evt=>{s.filter=evt.target.value;const list=indices();if(!list.length){notify('Không có câu nào trong bộ lọc này.');s.filter='all';}else s.current=list[0];renderSession();saveSession().catch(()=>{});};

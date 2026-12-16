@@ -396,9 +396,10 @@
     return new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
   }
 
-  function makeShuffledPermutation(letters) {
+  function makeShuffledPermutation(letters, avoidPerm = null) {
     const a = [...letters];
     if (a.length <= 1) return a;
+    const sameAs = (x, y) => Array.isArray(y) && y.length === x.length && x.every((v, i) => v === y[i]);
     let tries = 0;
     do {
       for (let i = a.length - 1; i > 0; i--) {
@@ -406,7 +407,7 @@
         [a[i], a[j]] = [a[j], a[i]];
       }
       tries++;
-    } while (tries < 6 && a.every((x, i) => x === letters[i]));
+    } while (tries < 12 && (sameAs(a, letters) || (a.length >= 3 && sameAs(a, avoidPerm))));
     return a;
   }
 
