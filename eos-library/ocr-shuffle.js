@@ -6,8 +6,7 @@
   const MAX_CACHE = 1200;
 
   let tesseractPromise = null;
-  let workerPromise = null;
-  let ocrQueue = Promise.resolve();
+  let schedulerPromise = null;
   let layoutCache = {};
 
   try {
@@ -44,23 +43,21 @@
     return tesseractPromise;
   }
 
-  async function getWorker() {
-    if (workerPromise) return workerPromise;
-    workerPromise = (async () => {
+  async function getScheduler() {
+    if (schedulerPromise) return schedulerPromise;
+    schedulerPromise = (async () => {
       const T = await loadTesseract();
-      const w = await T.createWorker('eng');
-      return w;
+      const scheduler = T.createScheduler();
+      const cores = Number(navigator.hardwareConcurrency) || 4;
+      const count = Math.max(2, Math.min(4, Math.floor(cores / 2) || 2));
+      const workers = await Promise.all(Array.from({ length: count }, () => T.createWorker('eng')));
+      for (const w of workers) scheduler.addWorker(w);
+      return scheduler;
     })().catch((err) => {
-      workerPromise = null;
+      schedulerPromise = null;
       throw err;
     });
-    return workerPromise;
-  }
-
-  function enqueueOcr(fn) {
-    const run = ocrQueue.then(fn, fn);
-    ocrQueue = run.catch(() => {});
-    return run;
+    return schedulerPromise;
   }
 
   function loadImgFromBlob(blob) {
@@ -276,19 +273,15 @@
     const w = img.naturalWidth || img.width;
     const h = img.naturalHeight || img.height;
 
-    const result = await enqueueOcr(async () => {
-      if (cacheKey && layoutCache[cacheKey]) return layoutCache[cacheKey];
-      const worker = await getWorker();
-      const { data } = await worker.recognize(blob);
-      const layout = detectOptionLayout(data, w, h) || { ok: false, t: Date.now() };
-      if (cacheKey) {
-        layoutCache[cacheKey] = layout;
-        saveCache();
-      }
-      return layout;
-    });
-
-    return result;
+    const scheduler = await getScheduler();
+    if (cacheKey && layoutCache[cacheKey]) return layoutCache[cacheKey];
+    const { data } = await scheduler.addJob('recognize', blob);
+    const layout = detectOptionLayout(data, w, h) || { ok: false, t: Date.now() };
+    if (cacheKey) {
+      layoutCache[cacheKey] = layout;
+      saveCache();
+    }
+    return layout;
   }
 
   function sampleBgAndFg(ctx, x0, y0, x1, y1, W, H) {
