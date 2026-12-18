@@ -2,7 +2,7 @@
   'use strict';
 
   const TESSERACT_CDN = 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js';
-  const CACHE_KEY = 'studyroom-ocr-layouts-v1';
+  const CACHE_KEY = 'studyroom-ocr-layouts-v2';
   const MAX_CACHE = 1200;
 
   let tesseractPromise = null;
@@ -10,6 +10,7 @@
   let layoutCache = {};
 
   try {
+    localStorage.removeItem('studyroom-ocr-layouts-v1');
     layoutCache = JSON.parse(localStorage.getItem(CACHE_KEY) || '{}') || {};
   } catch {
     layoutCache = {};
@@ -97,89 +98,105 @@
     }
     normLines.sort((a, b) => a.bbox.y0 - b.bbox.y0);
 
-    // Find candidate option start lines
-    const candidates = [];
+    // Find candidate option start markers.
+    // Scan words within each line so layouts with a left-side radio column (e.g. FU Exam)
+    // still detect the real "A. / B. / C. / D." column inside the question body.
+    const punctuatedCandidates = [];
+    const bareCandidates = [];
+
     for (let li = 0; li < normLines.length; li++) {
       const ln = normLines[li];
       // Skip very top header area (top 8% of image)
       if (ln.bbox.y0 < imgH * 0.08) continue;
 
-      const w0 = ln.words[0];
-      const t0 = String(w0.text || '').trim();
+      for (let wi = 0; wi < ln.words.length; wi++) {
+        const w = ln.words[wi];
+        const t = String(w.text || '').trim();
+        if (w.bbox.x0 > imgW * 0.5) break;
 
-      // Case 1: "A.", "B)", "C:", or "A.Text"
-      let m = t0.match(/^([A-F])([\.\)\:])$/);
-      let letter = null;
-      let suffix = '.';
-      let labelBox = w0.bbox;
+        // Require actual option text right after this marker (within 7% of image width)
+        const nextWord = ln.words[wi + 1];
+        const gapToNext = nextWord ? nextWord.bbox.x0 - w.bbox.x1 : -1;
 
-      if (m) {
-        letter = m[1];
-        suffix = m[2];
-      } else if (/^([A-F])([\.\)])\S+/.test(t0)) {
-        const m2 = t0.match(/^([A-F])([\.\)])/);
-        letter = m2[1];
-        suffix = m2[2];
-        // Approximate box of just the "A." prefix
-        const frac = Math.min(0.45, 2 / Math.max(2, t0.length));
-        labelBox = {
-          x0: w0.bbox.x0,
-          y0: w0.bbox.y0,
-          x1: Math.round(w0.bbox.x0 + (w0.bbox.x1 - w0.bbox.x0) * frac),
-          y1: w0.bbox.y1
-        };
-      } else if (/^[A-F]$/.test(t0) && ln.words.length >= 2) {
-        // Case 2: Standalone letter badge (e.g. Quizlet "[A]  Option text" or "A  Option text")
-        const w1 = ln.words[1];
-        const gap = w1.bbox.x0 - w0.bbox.x1;
-        if (gap >= 4 && gap <= imgW * 0.12) {
-          letter = t0;
-          suffix = '';
+        // Case 1 (highest priority): explicit punctuation "A.", "B)", "C:" or "A.Text"
+        const m1 = t.match(/^([A-F])([\.\)\:])$/);
+        if (m1 && nextWord && gapToNext >= 0 && gapToNext <= imgW * 0.07) {
+          punctuatedCandidates.push({
+            lineIdx: li,
+            letter: m1[1],
+            suffix: m1[2],
+            x0: w.bbox.x0,
+            y0: w.bbox.y0,
+            x1: w.bbox.x1,
+            y1: w.bbox.y1,
+            lineY0: ln.bbox.y0,
+            lineY1: ln.bbox.y1
+          });
+          continue;
+        }
+        const m2 = t.match(/^([A-F])([\.\)])\S+/);
+        if (m2) {
+          const frac = Math.min(0.45, 2 / Math.max(2, t.length));
+          punctuatedCandidates.push({
+            lineIdx: li,
+            letter: m2[1],
+            suffix: m2[2],
+            x0: w.bbox.x0,
+            y0: w.bbox.y0,
+            x1: Math.round(w.bbox.x0 + (w.bbox.x1 - w.bbox.x0) * frac),
+            y1: w.bbox.y1,
+            lineY0: ln.bbox.y0,
+            lineY1: ln.bbox.y1
+          });
+          continue;
+        }
+
+        // Case 2 (fallback only for Quizlet-style boxed "[A]  Option text"):
+        // Must be first word on the line AND have tight gap to option text (not a distant left radio column).
+        if (wi === 0 && /^[A-F]$/.test(t) && nextWord && gapToNext >= 4 && gapToNext <= imgW * 0.055) {
+          bareCandidates.push({
+            lineIdx: li,
+            letter: t,
+            suffix: '',
+            x0: w.bbox.x0,
+            y0: w.bbox.y0,
+            x1: w.bbox.x1,
+            y1: w.bbox.y1,
+            lineY0: ln.bbox.y0,
+            lineY1: ln.bbox.y1
+          });
         }
       }
-
-      if (letter) {
-        // Must be in left half of the image
-        if (labelBox.x0 > imgW * 0.45) continue;
-        candidates.push({
-          lineIdx: li,
-          letter,
-          suffix,
-          x0: labelBox.x0,
-          y0: labelBox.y0,
-          x1: labelBox.x1,
-          y1: labelBox.y1,
-          lineY0: ln.bbox.y0,
-          lineY1: ln.bbox.y1
-        });
-      }
     }
 
-    if (candidates.length < 2) return null;
-
-    // Find best consecutive sequence starting from 'A' with aligned left margin
     const ORDER = ['A', 'B', 'C', 'D', 'E', 'F'];
-    const xTol = Math.max(42, imgW * 0.055);
-    let bestSeq = null;
+    const xTol = Math.max(36, imgW * 0.045);
 
-    for (const startCand of candidates) {
-      if (startCand.letter !== 'A') continue;
-      const seq = [startCand];
-      let nextIdx = 1;
-      for (const c of candidates) {
-        if (c.lineIdx <= seq[seq.length - 1].lineIdx) continue;
-        if (c.letter !== ORDER[nextIdx]) continue;
-        if (c.lineY0 <= seq[seq.length - 1].lineY0 + 6) continue;
-        if (Math.abs(c.x0 - startCand.x0) > xTol) continue;
-        seq.push(c);
-        nextIdx++;
-        if (nextIdx >= ORDER.length) break;
+    function pickBestSequence(list) {
+      if (list.length < 2) return null;
+      let best = null;
+      for (const startCand of list) {
+        if (startCand.letter !== 'A') continue;
+        const seq = [startCand];
+        let nextIdx = 1;
+        for (const c of list) {
+          if (c.lineIdx <= seq[seq.length - 1].lineIdx) continue;
+          if (c.letter !== ORDER[nextIdx]) continue;
+          if (c.lineY0 <= seq[seq.length - 1].lineY0 + 6) continue;
+          if (Math.abs(c.x0 - startCand.x0) > xTol) continue;
+          seq.push(c);
+          nextIdx++;
+          if (nextIdx >= ORDER.length) break;
+        }
+        if (seq.length >= 2 && (!best || seq.length > best.length || (seq.length === best.length && startCand.y0 > best[0].y0))) {
+          best = seq;
+        }
       }
-      if (seq.length >= 2 && (!bestSeq || seq.length > bestSeq.length || (seq.length === bestSeq.length && startCand.y0 > bestSeq[0].y0))) {
-        bestSeq = seq;
-      }
+      return best;
     }
 
+    // Always prefer punctuated "A. / B. / C. / D." over bare letters so left-side radio buttons are never mistaken for options.
+    const bestSeq = pickBestSequence(punctuatedCandidates) || pickBestSequence(bareCandidates);
     if (!bestSeq || bestSeq.length < 2) return null;
 
     // Check that options are truly stacked vertically (not overlapping Y)
