@@ -462,7 +462,7 @@
     return `<div class="v2-card">
       <button type="button" id="practiceV2" class="v2-launch">
         <span class="stat-icon">${icon('grid')}</span>
-        <span><strong>Luyện tập v2</strong><small>Đọc câu hỏi và chọn đáp án dạng văn bản. Nhận dạng chữ trên máy.</small></span>${icon('arrow')}
+        <span><strong>Luyện tập v2</strong><small>Quét cả đề thành văn bản trước khi học. Tự lưu trên máy để dùng lại.</small></span>${icon('arrow')}
       </button>
       <div class="v2-switches">${[['v2ShuffleAnswers','Đảo đáp án'],['v2ShuffleQuestions','Đảo câu hỏi']].map(([id,label],i)=>
         `<label class="mode-switch"><input type="checkbox" id="${id}" ${i===0?'checked':''}><span class="switch-track"><span class="switch-thumb"></span></span><span class="switch-label">${label}</span></label>`).join('')}</div>
@@ -494,34 +494,149 @@
       s.optionCounts[q.index]=detected.length;
     }
     frame.parts=parts;
+    v2Prepared.set(q,{key:frame.key,parts});
     if(s.shuffleOptions)v2Permutation(s,q);
     return true;
+  }
+  // Questions are cloned for each v2 attempt. Only keep text in memory,
+  // outside the session record, so autosave never copies the entire exam.
+  const v2Prepared=new WeakMap();
+  function v2TextJob(exam,q,attempt){
+    const ref=starIdentity(exam,q);
+    const source=exams.find(e=>e.id===ref.examId);
+    const id='v2text-v1:'+ocrCacheKey(exam,q)+':'+(source?.fingerprint||'');
+    const key=q.options.join('');
+    const infer=!q.explicitOptions&&!attempt?.optionCounts?.[q.index]&&key==='ABCD';
+    return {exam,q,id,key,infer,subject:source?.subject||exam.subject};
+  }
+  function matchesV2Text(job,saved){
+    if(saved?.unreadable===job.key)return true;
+    return saved?.parts&&(saved.edited||job.infer||Object.keys(saved.parts.answers).join('')===job.key);
+  }
+  async function readV2Text(job,reader,signal){
+    const {exam,q,id,subject,infer,key}=job;
+    const blob=await getImageBlob(exam,q.image,q);
+    if(!blob||signal?.aborted)return null;
+    const parts=await window.PracticeV2.split(blob,q.options,subject,infer,reader);
+    // Remember completed scans with unrecognized layouts, but never cache a
+    // missing image, cancelled job or worker/network failure as a result.
+    return parts?{id,parts}:{id,unreadable:key};
+  }
+  async function scanV2Text(job,reader,signal){
+    // Terminating a worker does not settle an ongoing recognize() call.
+    let timer,cancel;
+    const interrupted=new Promise((resolve,reject)=>{
+      cancel=()=>resolve(null);
+      signal?.addEventListener('abort',cancel,{once:true});
+      timer=setTimeout(()=>reject(Error('Quá thời gian chờ OCR')),60000);
+    });
+    try{
+      return await Promise.race([readV2Text(job,reader,signal),interrupted]);
+    }finally{
+      clearTimeout(timer);
+      signal?.removeEventListener('abort',cancel);
+    }
+  }
+  async function prepareV2Text(exam,attempt){
+    const jobs=exam.questions.map(q=>v2TextJob(exam,q,attempt));
+    const total=jobs.length;
+    if(!total){notify('Đề chưa có câu hỏi.');return false;}
+    const stop=new AbortController(), {signal}=stop;
+    openModal(`<span class="eyebrow">LUYỆN TẬP V2 · OCR CỤC BỘ</span>
+      <h2 style="font-size:20px">Đang đọc câu hỏi và đáp án</h2>
+      <p id="ocrPrepSub">Đang kiểm tra văn bản đã lưu trên máy…</p>
+      <div class="ocr-prep-row"><progress id="ocrPrepBar" aria-label="Tiến trình đọc đề" class="progressbar" max="${total}" value="0"></progress><strong id="ocrPrepPct" class="ocr-prep-pct">0%</strong></div>
+      <p id="ocrPrepDetail" class="small muted" role="status">Đã xử lý 0/${total} câu</p>
+      <div class="modal-actions"><button id="cancelOcrPrep" type="button">Hủy</button></div>`);
+    const bar=$('ocrPrepBar'),pct=$('ocrPrepPct'),detail=$('ocrPrepDetail');
+    const cancel=()=>{stop.abort();closeModal();};
+    bind('cancelOcrPrep',cancel);
+    modal.addEventListener('cancel',cancel,{signal});
+    const active=()=>!signal.aborted&&modal.open&&bar.isConnected;
+    const queue=[];
+    let done=0,cached=0,failed=0,unsaved=0,cursor=0;
+    function remember(job,result){
+      v2Prepared.set(job.q,{key:job.key,parts:result?.parts||null});
+      if(!result?.parts)failed++;
+      done++;
+    }
+    function update(){
+      bar.value=done;
+      pct.textContent=Math.floor(done*100/total)+'%';
+      detail.textContent=`Đã xử lý ${done}/${total} câu · Dùng lại ${cached} câu`+(failed?' · Chưa đọc được '+failed+' câu':'');
+    }
+    async function scan(){
+      let reader=window.PracticeV2.createReader();
+      try{
+        while(active()&&cursor<queue.length){
+          const job=queue[cursor++];
+          let result=null;
+          try{
+            result=await scanV2Text(job,reader,signal);
+          }catch(error){
+            if(error?.ocrUnavailable)throw error;
+            reader.dispose();
+            reader=window.PracticeV2.createReader();
+          }
+          if(!active())return;
+          if(result)await put('settings',result).catch(()=>{unsaved++;});
+          if(!active())return;
+          remember(job,result);
+          update();
+        }
+      }finally{reader.dispose();}
+    }
+    try{
+      const saved=await withDB(database=>{
+        const store=database.transaction('settings').objectStore('settings');
+        return Promise.all(jobs.map(job=>requestPromise(store.get(job.id))));
+      });
+      if(!active())return false;
+      jobs.forEach((job,i)=>{
+        if(matchesV2Text(job,saved[i]))remember(job,saved[i]);
+        else queue.push(job);
+      });
+      cached=done;
+      update();
+      if(queue.length){
+        $('ocrPrepSub').textContent='Đang quét trên máy. Nếu hủy, lần sau bạn chỉ cần quét tiếp các câu còn lại.';
+        const lanes=navigator.hardwareConcurrency>=6&&(!navigator.deviceMemory||navigator.deviceMemory>=4)?2:1;
+        await Promise.all(Array.from({length:Math.min(lanes,queue.length)},scan));
+        if(!active())return false;
+        $('ocrPrepSub').textContent='Đã xử lý toàn bộ đề. Đang mở bài…';
+        await new Promise(resolve=>setTimeout(resolve,300));
+      }
+      if(!active())return false;
+      if(unsaved)notify('Không lưu được '+unsaved+' câu. Hãy kiểm tra dung lượng trình duyệt.');
+      else if(failed)notify(failed+' câu chưa đọc được. Chọn Thử đọc lại hoặc Nhập nội dung trong bài.');
+      return true;
+    }catch(error){
+      if(active()){closeModal();notify('Không chuẩn bị được đề: '+error.message);}
+      return false;
+    }finally{stop.abort();}
   }
   function currentFrame(s,q){
     if(s.mode!=='practice-v2'){v2Frame=null;return null;}
     const key=q.options.join('');
     if(v2Frame?.session===s && v2Frame.q===q && v2Frame.key===key)return v2Frame;
-    const ref=starIdentity(s.exam,q);
-    const source=exams.find(e=>e.id===ref.examId);
-    const id='v2text-v1:'+ocrCacheKey(s.exam,q)+':'+(source?.fingerprint||'');
-    const frame=v2Frame={session:s,q,key,id,pending:true,parts:null,original:false};
-    const work=async()=>{
-      const saved=await get('settings',id).catch(()=>null);
-      const infer=!q.explicitOptions&&!s.optionCounts?.[q.index]&&key==='ABCD';
-      if(saved?.parts&&(saved.edited||infer||Object.keys(saved.parts.answers).join('')===key))return saved;
-      if(frame!==v2Frame)return null;
-      const blob=await getImageBlob(s.exam,q.image,q);
-      if(frame!==v2Frame)return null;
-      const parts=await window.PracticeV2.split(blob,q.options,source?.subject||s.exam.subject,infer);
-      return {parts,fresh:true};
-    };
-    withTimeout(work(),60000,null).then(result=>{
+    const job=v2TextJob(s.exam,q,s);
+    const frame=v2Frame={session:s,q,key,id:job.id,pending:false,parts:null,original:false};
+    const prepared=v2Prepared.get(q);
+    if(prepared?.key===key){
+      if(prepared.parts)applyV2Text(frame,prepared.parts);
+      return frame;
+    }
+    // Only a manual retry or an option count change requires a scan in the quiz.
+    frame.pending=true;
+    const reader=window.PracticeV2.createReader();
+    scanV2Text(job,reader).catch(()=>null).then(result=>{
+      reader.dispose();
       if(frame!==v2Frame||session!==s)return;
       if(q.options.join('')!==key){renderSession();return;}
       frame.pending=false;
-      if(result?.parts&&applyV2Text(frame,result.parts)&&result.fresh){
-        put('settings',{id,parts:result.parts}).catch(()=>{});
-      }
+      if(result?.parts&&applyV2Text(frame,result.parts)){
+        put('settings',result).catch(()=>notify('Không thể lưu nội dung trên máy.'));
+      }else v2Prepared.set(q,{key,parts:null});
       renderSession();
       saveSession().catch(()=>{});
     });
@@ -606,7 +721,7 @@
       if(!pending){
         const retry=document.createElement('button');
         retry.textContent='Thử đọc lại';
-        retry.onclick=()=>{v2Frame=null;renderSession();};
+        retry.onclick=()=>{v2Prepared.delete(q);v2Frame=null;renderSession();};
         wrap.append(retry);
       }
       return;
@@ -1066,6 +1181,7 @@
             const options=count ? 'ABCDEF'.slice(0,count).split('') : [...q.options];
             return {...q,options:q.answer?.some(a=>!options.includes(a))?[...q.options]:options};
           })};
+          if(!await prepareV2Text(exam,previous))return;
         }
         const wantShuffleOptions=previous?Boolean(previous.shuffleOptions):Boolean(shuffleOptions);
         let preMaps=previous?.optionMaps||{};

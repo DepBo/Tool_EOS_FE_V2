@@ -2,15 +2,33 @@
 (function (root) {
   'use strict';
   const letters = 'ABCDEF';
-  const workers = new Map();
-  function getWorker(language) {
-    if (!workers.has(language)) {
-      const pending = root.LocalOptionShuffler.loadTesseract()
-        .then(T => T.createWorker(language))
-        .catch(error => { workers.delete(language); throw error; });
-      workers.set(language, pending);
-    }
-    return workers.get(language);
+  // Each concurrent scan has its own workers. Release their WASM memory
+  // when the batch finishes, including cancellation and timeouts.
+  function createReader(){
+    const workers=new Map();
+    let disposed=false;
+    return {
+      worker(language){
+        if(disposed)throw Error('Đã dừng OCR');
+        if(!workers.has(language)){
+          const pending=root.LocalOptionShuffler.loadTesseract()
+            .then(T=>T.createWorker(language))
+            .catch(()=>{
+              workers.delete(language);
+              const error=Error('Không tải được OCR. Kiểm tra kết nối mạng rồi mở lại đề để quét tiếp.');
+              error.ocrUnavailable=true;
+              throw error;
+            });
+          workers.set(language,pending);
+        }
+        return workers.get(language);
+      },
+      dispose(){
+        disposed=true;
+        for(const task of workers.values())task.then(worker=>worker.terminate()).catch(()=>{});
+        workers.clear();
+      }
+    };
   }
   function canvas(w,h) {
     const c=document.createElement('canvas');
@@ -176,7 +194,7 @@
     }
   }
 
-  async function split(blob,options,subject,infer){
+  async function split(blob,options,subject,infer,reader){
     const page=prepare(await readPage(blob));
     if(!page)return null;
     const language=/^(HCM|MLN|VNR|VIE|PLT)/i.test(subject)?'vie':'eng+vie';
@@ -189,7 +207,7 @@
         page.input=small;
         page.pills=page.pills.map(y=>y*.8);
       }
-      const worker=await getWorker(psm==='6'?'eng+vie':language);
+      const worker=await reader.worker(psm==='6'?'eng+vie':language);
       const {data}=await worker.recognize(page.input,{tessedit_pageseg_mode:psm});
       const parts=parse(data,page,options,infer);
       if(parts){
@@ -200,5 +218,5 @@
     }
     return null;
   }
-  root.PracticeV2={split};
+  root.PracticeV2={split,createReader};
 })(window);
