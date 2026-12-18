@@ -36,9 +36,11 @@ Hỗ trợ dữ liệu `quiz_data.json` của Tool_EOS_FE và `questions/`. Nế
 
 Manifest cũ chỉ có `comments: 1` là **số lượng**, không có nội dung đáp án: không thể suy ra chữ B từ con số này. Trong Luyện tập dùng **Xác nhận / sửa đáp án** sau khi đối chiếu ảnh. Đáp án chỉnh tay lưu vào thư viện và theo bản xuất HTML; không sửa manifest nguồn. Quét lại ảnh không đổi sẽ giữ xác nhận của bạn, ảnh thay đổi cần kiểm tra lại.
 
-## Hai chế độ cho mỗi đề
+## Các chế độ cho mỗi đề
 
 - **Luyện tập:** bắt buộc kiểm tra từng câu trước khi sang câu tiếp theo; đúng phát tiếng *ting* (có thể bật/tắt) và tự sang câu tiếp sau 0,65 giây; sai dừng lại mở đáp án, số phiếu, bình luận và ảnh ghép. Câu chưa rõ được ghi chưa chấm.
+- **Luyện tập v2** hiển thị phần đề phía trên và từng phương án trong một ô có thể bấm chọn. V2 mặc định đảo các ô đáp án, có công tắc riêng để đảo câu hỏi và lưu lượt dở riêng. Bạn có thể chọn bằng A–F hoặc 1–6 rồi nhấn Enter để kiểm tra. Nút **Ảnh gốc** cho phép đối chiếu với ảnh và thứ tự ban đầu. Khi quay lại **Xem các ô**, lựa chọn vẫn gắn với cùng nội dung.
+- V2 tách từng ảnh ngay trên máy, thử OCR cục bộ khi cần. Nếu ảnh thiếu nhãn, sơ đồ chồng lên phương án hoặc không xác định được thứ tự, ứng dụng dùng ảnh gốc và các nút chữ cái. Bạn có thể chỉnh **Số phương án** từ 2 đến 6 để thử tách lại. Điểm V2 đồng bộ dưới nhóm Luyện tập.
 - **Thi thử EOS:** chọn đáp án toàn bài; nộp bài mới mở đáp án và chấm điểm. Có cảnh báo khi chưa chọn hết, xem lại toàn bài / câu sai.
 - Có đồng hồ đếm thời gian, chọn một/nhiều đáp án (câu nhiều lựa chọn được đánh dấu nổi bật và hiển thị số đáp án cần chọn nếu biết), 4–6 phương án, phóng ảnh, điều hướng vòng, lọc câu sai/chưa trả lời/chưa rõ.
 - Nút sao ở từng câu lưu dấu trong trình duyệt và dùng được ở cả Luyện tập lẫn Thi thử EOS. Bộ lọc điều hướng **Câu đã đánh dấu sao** chỉ hiện các câu đã lưu. Trong cửa sổ mở đề, **Xem câu đã đánh dấu sao** liệt kê các câu của đề đó và cho phép mở lại từng câu.

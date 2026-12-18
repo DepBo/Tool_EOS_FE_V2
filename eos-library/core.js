@@ -54,7 +54,7 @@
       const options=explicit.length?[...new Set(explicit)]:Array.from({length:largest+1},(_,i)=>String.fromCharCode(65+i));
       if(answer)for(const a of answer)if(!options.includes(a))options.push(a);
       const comments=(Array.isArray(r.comments)?r.comments:[]).map(c=>typeof c==='string'?{author:'',text:c}:{author:String(c.author||''),text:String(c.text||''),date:String(c.date||'')});
-      questions.push({index,label:'Q'+index,image,full,usesComposite,answer,answerMethod:recovered.method,options,type:r.type==='multi'||answer?.length>1?'multi':'single',comments,community:{counts:community.counts||r.votes||{},status:recovered.method==='structured_comments'?'community_plurality':recovered.method==='vote_counts'?'community_plurality':recovered.method==='tie'?'tie':community.status||(answer?'provided':'unknown'),verified:community.verified===true},explanation:typeof r.explanation==='string'?r.explanation:'',error:r.error||null});
+      questions.push({index,label:'Q'+index,image,full,usesComposite,answer,answerMethod:recovered.method,options,explicitOptions:explicit.length>0,type:r.type==='multi'||answer?.length>1?'multi':'single',comments,community:{counts:community.counts||r.votes||{},status:recovered.method==='structured_comments'?'community_plurality':recovered.method==='vote_counts'?'community_plurality':recovered.method==='tie'?'tie':community.status||(answer?'provided':'unknown'),verified:community.verified===true},explanation:typeof r.explanation==='string'?r.explanation:'',error:r.error||null});
     }
     questions.sort((a,b)=>a.index-b.index);
     if(!questions.length)throw Error('Không có câu nào có ảnh hợp lệ. Cần chọn cả thư mục đề chứa manifest và originals/.');
