@@ -429,6 +429,7 @@
   }
 
   root.LocalOptionShuffler = {
+    loadTesseract,
     analyzeBlob,
     composeShuffledBlob,
     makeShuffledPermutation,

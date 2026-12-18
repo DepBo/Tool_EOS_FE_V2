@@ -12,7 +12,7 @@
 @media(min-width:900px) and (max-width:1150px){.session-layout{grid-template-columns:200px minmax(0,1fr) 175px;gap:12px;padding:12px}.side-panel{padding:15px}.session-navigation .nav-grid{grid-template-columns:repeat(4,1fr)}}
 @media(max-width:899px){.session-layout{display:grid;grid-template-columns:210px minmax(0,1fr)}.session-navigation{position:static;max-height:none;grid-column:1/-1}.session-navigation .nav-grid{grid-template-columns:repeat(10,1fr)}}
 @media(max-width:720px){.session-layout{display:flex;flex-direction:column}.session-navigation{order:3;width:100%}.session-main{width:100%}.session-side>.side-panel{width:100%}}
-
+.v2-stem+small{display:block;margin:0 22px 16px}
 /* Multi-select highlight & practice audio toggle */
 .side-panel.is-multi{border:2px solid #dfa22f;background:#fffcf4}
 .multi-callout{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:9px 12px;border-radius:9px;background:#fef1d3;border:1px solid #ecc676;color:#7c4704;font-size:12px;line-height:1.4}
@@ -343,8 +343,12 @@ html[data-theme="dark"] .v2-launch .stat-icon{background:#224536;color:#75d5a8}
 .v2-layout .question-bar,.v2-layout .question-tools{flex-wrap:wrap}
 .v2-layout .question-bar strong{overflow-wrap:anywhere}
 .v2-layout .session-main{gap:12px}
-.v2-layout .v2-stem{padding:16px;min-height:0;max-height:50vh;background:white}
-.v2-stem canvas{display:block;width:100%;margin:auto}
+.v2-layout .v2-stem{padding:22px 24px;font-size:19px;font-weight:600;line-height:1.6;overflow-wrap:anywhere;white-space:pre-wrap;user-select:text}
+.v2-stem button{display:block;margin-top:14px}
+.v2-layout [hidden]{display:none!important}
+#v2Editor label:not([hidden]){display:block;margin:12px 0;font-weight:600}
+#v2Editor .note-input{display:block;width:100%;min-height:60px;margin-top:5px;font-weight:400}
+#v2Editor .row{justify-content:flex-end}
 .v2-controls{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:12px 18px;padding:18px 22px}
 .v2-controls>h3{display:none}
 .v2-controls>.options,.v2-controls>.multi-callout,.v2-controls>.eyebrow,.v2-controls>p{grid-column:1/-1;margin:0}
@@ -355,16 +359,14 @@ html[data-theme="dark"] .v2-launch .stat-icon{background:#224536;color:#75d5a8}
 .v2-controls .kbd-hints br{display:none}
 .v2-controls .kbd-hints kbd{margin-left:5px}
 .v2-split>.options{grid-template-columns:minmax(0,1fr)}
-.v2-split .option{padding:6px 12px;gap:12px;min-height:58px;border-width:2px}
+.v2-split .option{padding:12px 16px;gap:12px;min-height:58px;border-width:2px}
 .v2-split .option:disabled{opacity:1}
 .v2-split .option .letter{flex:none;font-size:16px;width:35px;height:35px}
-.v2-split .option-content{min-width:0;flex:1;overflow:auto;border-radius:5px;background:white;display:flex;align-items:center}
-.v2-split .option canvas{display:block;width:100%;flex:none}
+.v2-split .option-content{min-width:0;flex:1;text-align:left;font-size:16px;line-height:1.55;overflow-wrap:anywhere;white-space:pre-wrap;user-select:text}
 .v2-split .option .key{min-width:15px;text-align:center}
 .v2-split .selected .letter,.v2-split .correct .letter{background:#17664e!important;color:white!important}
 .v2-split .wrong .letter{background:#aa413a!important;color:white!important}
 .v2-split .correct .key,.v2-split .wrong .key{font-weight:800;font-size:18px;opacity:1}
-html[data-theme="dark"] .v2-split .option-content,html[data-theme="dark"] .v2-stem{background:#fff;filter:invert(.9) hue-rotate(180deg)}
 @media(max-width:899px){
   .session-layout.v2-layout{grid-template-columns:minmax(0,1fr)}
   .v2-controls{padding:12px;gap:10px;grid-template-columns:minmax(0,1fr)}
@@ -372,8 +374,8 @@ html[data-theme="dark"] .v2-split .option-content,html[data-theme="dark"] .v2-st
   .v2-controls .kbd-hints{display:none}
   .v2-layout .question-bar{padding:12px;gap:10px}
   .v2-layout .question-tools{gap:5px}
-  .v2-layout .v2-stem{padding:10px}
-  .v2-split .option{padding:5px;gap:6px}
+  .v2-layout .v2-stem{padding:16px;font-size:17px}
+  .v2-split .option{padding:10px 8px;gap:6px}
   .v2-split .option .key{display:none}
   .v2-split .option .letter{width:27px;height:30px}
   .v2-switches{padding:12px;gap:12px}

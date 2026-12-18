@@ -462,7 +462,7 @@
     return `<div class="v2-card">
       <button type="button" id="practiceV2" class="v2-launch">
         <span class="stat-icon">${icon('grid')}</span>
-        <span><strong>Luyện tập v2</strong><small>Tách câu hỏi và từng đáp án thành các ô để bấm chọn.</small></span>${icon('arrow')}
+        <span><strong>Luyện tập v2</strong><small>Đọc câu hỏi và chọn đáp án dạng văn bản. Nhận dạng chữ trên máy.</small></span>${icon('arrow')}
       </button>
       <div class="v2-switches">${[['v2ShuffleAnswers','Đảo đáp án'],['v2ShuffleQuestions','Đảo câu hỏi']].map(([id,label],i)=>
         `<label class="mode-switch"><input type="checkbox" id="${id}" ${i===0?'checked':''}><span class="switch-track"><span class="switch-thumb"></span></span><span class="switch-label">${label}</span></label>`).join('')}</div>
@@ -472,18 +472,7 @@
     bind('practiceV2',()=>startSession(exam,'practice-v2',false,false,null,$('v2ShuffleQuestions').checked,$('v2ShuffleAnswers').checked));
   }
 
-  // Keep only the current crops in memory. Session storage holds original
-  // answer letters and the permutation, never canvas or image data.
   let v2Frame=null;
-  let resizeV2;
-  window.addEventListener('resize',()=>{
-    clearTimeout(resizeV2);
-    resizeV2=setTimeout(()=>{
-      const wrap=$('questionImageWrap');
-      if(v2Frame?.parts&&!v2Frame.original&&wrap&&wrap.clientWidth!==v2Frame.width&&
-          !modal.open&&document.activeElement!==$('noteInput'))renderSession();
-    },150);
-  });
   function v2Permutation(s,q,renew=false){
     const prev=s.optionMaps[q.index];
     if(!renew && Array.isArray(prev) && prev.slice().sort().join('')===q.options.join(''))return;
@@ -491,41 +480,85 @@
     if(perm.join('')===q.options.join(''))perm.push(perm.shift());
     s.optionMaps[q.index]=perm;
   }
+  function v2KnownLetters(s,q){
+    return [...(q.answer||[]),...(s.answers[q.index]||[]),...Object.keys(q.community?.counts||{}).filter(a=>/^[A-F]$/.test(a))];
+  }
+  function applyV2Text(frame,parts){
+    const {session:s,q}=frame;
+    const detected=Object.keys(parts.answers);
+    if(v2KnownLetters(s,q).some(a=>!detected.includes(a)))return false;
+    if(detected.join('')!==frame.key){
+      q.options=detected;
+      frame.key=detected.join('');
+      s.optionCounts??={};
+      s.optionCounts[q.index]=detected.length;
+    }
+    frame.parts=parts;
+    if(s.shuffleOptions)v2Permutation(s,q);
+    return true;
+  }
   function currentFrame(s,q){
     if(s.mode!=='practice-v2'){v2Frame=null;return null;}
     const key=q.options.join('');
     if(v2Frame?.session===s && v2Frame.q===q && v2Frame.key===key)return v2Frame;
-    const frame=v2Frame={session:s,q,key,pending:true,parts:null,original:false};
     const ref=starIdentity(s.exam,q);
     const source=exams.find(e=>e.id===ref.examId);
-    const cacheKey='v2:'+ocrCacheKey(s.exam,q)+':'+(source?.fingerprint||'');
+    const id='v2text-v1:'+ocrCacheKey(s.exam,q)+':'+(source?.fingerprint||'');
+    const frame=v2Frame={session:s,q,key,id,pending:true,parts:null,original:false};
     const work=async()=>{
+      const saved=await get('settings',id).catch(()=>null);
+      const infer=!q.explicitOptions&&!s.optionCounts?.[q.index]&&key==='ABCD';
+      if(saved?.parts&&(saved.edited||infer||Object.keys(saved.parts.answers).join('')===key))return saved;
+      if(frame!==v2Frame)return null;
       const blob=await getImageBlob(s.exam,q.image,q);
       if(frame!==v2Frame)return null;
-      const infer=!q.explicitOptions&&!s.optionCounts?.[q.index]&&key==='ABCD';
-      return window.PracticeV2.split(blob,q.options,cacheKey,infer);
+      const parts=await window.PracticeV2.split(blob,q.options,source?.subject||s.exam.subject,infer);
+      return {parts,fresh:true};
     };
-    withTimeout(work(),15000,null).then(parts=>{
+    withTimeout(work(),60000,null).then(result=>{
       if(frame!==v2Frame||session!==s)return;
       if(q.options.join('')!==key){renderSession();return;}
       frame.pending=false;
-      if(parts){
-        const detected=Object.keys(parts.answers);
-        const known=[...(q.answer||[]),...(s.answers[q.index]||[]),...Object.keys(q.community?.counts||{}).filter(a=>/^[A-F]$/.test(a))];
-        if(known.some(a=>!detected.includes(a)))parts=null;
-        else if(detected.join('')!==key){
-          q.options=detected;
-          frame.key=detected.join('');
-          s.optionCounts??={};
-          s.optionCounts[q.index]=detected.length;
-        }
+      if(result?.parts&&applyV2Text(frame,result.parts)&&result.fresh){
+        put('settings',{id,parts:result.parts}).catch(()=>{});
       }
-      frame.parts=parts;
-      if(parts && s.shuffleOptions)v2Permutation(s,q);
       renderSession();
       saveSession().catch(()=>{});
     });
     return frame;
+  }
+  function editV2Text(frame){
+    clearTimeout(autoTimer);
+    const {q,parts}=frame;
+    openModal(`<h2>Sửa nội dung · ${esc(q.label)}</h2>
+      <p>Nhập theo thứ tự trong ảnh gốc. Văn bản được lưu trên trình duyệt này. Đáp án dùng để chấm điểm vẫn giữ nguyên.</p>
+      <form id="v2Editor">
+        <label>Câu hỏi<textarea id="v2Question" class="note-input" required rows="3">${esc(parts?.stem||'')}</textarea></label>
+        <label>Số phương án <select id="v2Count">${[2,3,4,5,6].map(n=>`<option ${q.options.length===n?'selected':''}>${n}</option>`).join('')}</select></label>
+        ${[...'ABCDEF'].map(a=>`<label data-v2-field>${a}<textarea class="note-input" rows="2" id="v2Text${a}">${esc(parts?.answers[a]||'')}</textarea></label>`).join('')}
+        <p id="v2EditError" role="alert"></p>
+        <div class="row"><button type="button" id="v2Cancel">Hủy</button><button class="primary">Lưu nội dung</button></div>
+      </form>`);
+    const count=$('v2Count');
+    count.onchange=()=>modal.querySelectorAll('[data-v2-field]').forEach((label,i)=>{
+      label.hidden=i>=Number(count.value);
+      label.querySelector('textarea').required=!label.hidden;
+    });
+    count.onchange();
+    bind('v2Cancel',closeModal);
+    $('v2Editor').onsubmit=async evt=>{
+      evt.preventDefault();
+      if(frame!==v2Frame)return closeModal();
+      const letters=[...'ABCDEF'].slice(0,Number(count.value));
+      const text={stem:$('v2Question').value.trim(),answers:Object.fromEntries(letters.map(a=>[a,$('v2Text'+a).value.trim()]))};
+      if(!text.stem||letters.some(a=>!text.answers[a]))return $('v2EditError').textContent='Hãy nhập đủ câu hỏi và các phương án.';
+      if(!applyV2Text(frame,text))return $('v2EditError').textContent='Không thể bỏ phương án đã chọn hoặc có trong dữ liệu chấm điểm.';
+      frame.original=false;
+      closeModal();
+      renderSession();
+      saveSession().catch(()=>{});
+      put('settings',{id:frame.id,parts:text,edited:true}).catch(()=>notify('Không thể lưu nội dung trên máy.'));
+    };
   }
   function renderV2(frame,ready){
     const {session:s,q,parts,original}=frame;
@@ -537,46 +570,58 @@
     app.querySelector('.session-side').remove();
     app.querySelector('.session-layout').classList.add('v2-layout');
     const status=$('ocrStatusBadge');
-    status.textContent=pending?'Đang tách câu hỏi…':original?'Ảnh gốc':!parts?'Chưa tách được · Dùng ảnh gốc':s.shuffleOptions?'Đã đảo đáp án':'Thứ tự gốc';
+    status.textContent=pending?'Đang đọc chữ…':original?'Ảnh gốc':!parts?'Chưa đọc đủ nội dung':s.shuffleOptions?'Đã đảo đáp án':'Thứ tự gốc';
     const toggle=$('toggleShuffleOptions');
-    toggle.disabled=pending||!parts||original;
+    toggle.disabled=!parts||original;
     toggle.setAttribute('aria-pressed',String(s.shuffleOptions));
     toggle.title=s.shuffleOptions?'Tắt đảo đáp án':'Bật đảo đáp án';
     const showOriginal=$('v2Original');
-    showOriginal.hidden=!parts&&!pending;
-    showOriginal.textContent=original?'Xem các ô':'Ảnh gốc';
+    showOriginal.textContent=original?'Xem văn bản':'Ảnh gốc';
     showOriginal.onclick=()=>{
       clearTimeout(autoTimer);
       frame.original=!original;
       renderSession();
     };
-    if(pending){
-      $('questionImageWrap').hidden=true;
-      controls.hidden=true;
+    if(!frame.pending){
+      const edit=document.createElement('button');
+      edit.type='button';
+      edit.className='opt-shuffle-btn';
+      edit.id='v2Edit';
+      edit.textContent=parts?'Sửa nội dung':'Nhập nội dung';
+      edit.onclick=()=>editV2Text(frame);
+      showOriginal.before(edit);
+    }
+    if(original){
+      controls.querySelectorAll('.option-content').forEach(node=>node.textContent='');
       return;
     }
-    if(!parts||original)return;
-    const img=$('questionImage'), wrap=$('questionImageWrap');
-    wrap.classList.add('v2-stem');
-    const width=wrap.clientWidth;
-    if(frame.width!==width){
-      frame.width=width;
-      frame.stem=window.PracticeV2.fit(parts.stem,parts.size,width-32);
-      frame.answers=Object.fromEntries(Object.entries(parts.answers).map(([letter,crop])=>
-        [letter,window.PracticeV2.fit(crop,parts.size,width-130)]));
+    $('zoomQuestion').hidden=true;
+    const wrap=$('questionImageWrap');
+    wrap.className='v2-stem';
+    wrap.removeAttribute('title');
+    if(!parts){
+      controls.hidden=true;
+      wrap.setAttribute('role','status');
+      wrap.textContent=pending?'Đang chuyển ảnh thành văn bản trên máy. Lần đầu có thể mất vài giây.':'Chưa nhận diện đủ câu hỏi và các phương án. Bạn có thể nhập nội dung hoặc mở ảnh gốc để đối chiếu.';
+      if(!pending){
+        const retry=document.createElement('button');
+        retry.textContent='Thử đọc lại';
+        retry.onclick=()=>{v2Frame=null;renderSession();};
+        wrap.append(retry);
+      }
+      return;
     }
-    frame.stem.id='questionImage';
-    frame.stem.style.width=img.style.width;
-    frame.stem.setAttribute('role','img');
-    frame.stem.setAttribute('aria-label','Nội dung '+q.label);
-    img.replaceWith(frame.stem);
+    wrap.textContent=parts.stem;
+    if(/(?:hình (?:vẽ|dưới|sau)|sơ đồ|biểu đồ|diagram|figure|shown below|following (?:graph|circuit|image|table))/i.test(parts.stem)){
+      const hint=document.createElement('small');
+      hint.className='muted';
+      hint.textContent='Câu này có thể cần hình minh họa. Chọn Ảnh gốc để đối chiếu.';
+      wrap.after(hint);
+    }
     controls.classList.add('v2-split');
     for(const btn of controls.querySelectorAll('[data-option]')){
       const letter=btn.dataset.option;
-      const crop=frame.answers[displayToOrigLetter(s,q,letter)];
-      const content=btn.querySelector('.option-content');
-      content.replaceChildren(crop);
-      btn.setAttribute('aria-label','Đáp án '+letter);
+      btn.querySelector('.option-content').textContent=parts.answers[displayToOrigLetter(s,q,letter)];
       btn.setAttribute('aria-pressed',String(btn.classList.contains('selected')));
       if(btn.classList.contains('correct'))btn.querySelector('.key').textContent='✓';
       if(btn.classList.contains('wrong'))btn.querySelector('.key').textContent='✕';
@@ -986,7 +1031,10 @@
     const openPractice=()=>startSession(e,'practice',false,false,null,Boolean($('shufflePractice')?.checked),Boolean($('shuffleOptionsMode')?.checked));
     bind('reviewStars',()=>showStarredQuestions(e));bind('practiceMode',openPractice);$('practiceMode').onkeydown=evt=>{if(evt.target===$('practiceMode')&&(evt.key==='Enter'||evt.key===' ')){evt.preventDefault();openPractice();}};bind('eosMode',()=>startSession(e,'eos',false,false,null,false,Boolean($('shuffleOptionsMode')?.checked)));bind('closeExam',closeModal);bind('exportPair',()=>exportExam(e));bind('exportDownload',()=>exportExam(e,true));bind('removeExam',()=>removeExam(e));
   }
-  async function removeExam(e){if(!confirm('Xóa '+e.title+' khỏi bộ nhớ trình duyệt? Thư mục gốc vẫn giữ nguyên.'))return;await transaction(['exams','assets','sessions'],tx=>{tx.objectStore('exams').delete(e.id);for(const key of e.assetKeys||[])tx.objectStore('assets').delete(key);tx.objectStore('sessions').delete(e.id+':practice');tx.objectStore('sessions').delete(e.id+':practice-v2');tx.objectStore('sessions').delete(e.id+':eos');});clearExamURLs(e.id);exams=exams.filter(x=>x.id!==e.id);sessions=sessions.filter(x=>x.id!==e.id+':practice'&&x.id!==e.id+':practice-v2'&&x.id!==e.id+':eos');closeModal();if(view==='studied')renderStudied();else renderLibrary();}
+  async function removeExam(e){if(!confirm('Xóa '+e.title+' khỏi bộ nhớ trình duyệt? Thư mục gốc vẫn giữ nguyên.'))return;await transaction(['exams','assets','sessions','settings'],tx=>{
+    const prefix='v2text-v1:'+e.id+':';
+    tx.objectStore('settings').delete(IDBKeyRange.bound(prefix,prefix+'\uffff'));
+    tx.objectStore('exams').delete(e.id);for(const key of e.assetKeys||[])tx.objectStore('assets').delete(key);tx.objectStore('sessions').delete(e.id+':practice');tx.objectStore('sessions').delete(e.id+':practice-v2');tx.objectStore('sessions').delete(e.id+':eos');});clearExamURLs(e.id);exams=exams.filter(x=>x.id!==e.id);sessions=sessions.filter(x=>x.id!==e.id+':practice'&&x.id!==e.id+':practice-v2'&&x.id!==e.id+':eos');closeModal();if(view==='studied')renderStudied();else renderLibrary();}
   function sessionKey(){return session.exam.id+':'+session.mode;}
   function shuffledOrder(n){const a=Array.from({length:n},(_,i)=>i);for(let i=a.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]];}return a;}
   function sessionOrder(s){const n=s?.exam?.questions?.length||0;return Array.isArray(s?.order)&&s.order.length===n?s.order:Array.from({length:n},(_,i)=>i);}
@@ -1120,7 +1168,7 @@
         if(token===renderToken&&questionTimerKey===curKey)questionReadyAt=performance.now();
       });
     });
-    const useOriginal=frame&&(frame.original||(!frame.pending&&!frame.parts));
+    const useOriginal=frame?.original;
     if(!frame&&shPerm&&shuffledUrls.has(shKey)){
       const img=$('questionImage');
       if(img){const done=()=>{if(token===renderToken&&shouldTime)requestAnimationFrame(()=>requestAnimationFrame(()=>{if(token===renderToken&&session&&!session.submitted&&!feedbackVisible(q)&&questionTimerKey===curKey&&questionReadyAt===null)questionReadyAt=performance.now();}));};img.onload=done;img.src=shuffledUrls.get(shKey);if(img.complete)done();}
@@ -1137,7 +1185,7 @@
     if(!frame&&s.shuffleOptions&&!embedded)prepareShuffledQuestion(e,q,token,true).catch(()=>{});
     if($('fullReviewImage'))mountImage($('fullReviewImage'),e,q.full,token,null,q);
     if(s.mode!=='eos'){updateMiniLeaderboardDOM(e.id,q.index);fetchQuestionLeaderboard(e.id,q.index);}
-    app.querySelectorAll('[data-option]').forEach(b=>b.onclick=()=>choose(b.dataset.option));app.querySelectorAll('[data-jump]').forEach(b=>b.onclick=()=>jump(Number(b.dataset.jump)));
+    app.querySelectorAll('[data-option]').forEach(b=>b.onclick=()=>{const selection=window.getSelection();if(frame&&selection&&!selection.isCollapsed&&b.contains(selection.anchorNode))return;choose(b.dataset.option);});app.querySelectorAll('[data-jump]').forEach(b=>b.onclick=()=>jump(Number(b.dataset.jump)));
     bind('toggleTheme',toggleTheme);bind('toggleSound',toggleSound);bind('toggleShuffleOptions',()=>changeShuffle(s));bind('toggleNote',()=>toggleNotePanel());bindNotePanel(e,q);bind('toggleStar',()=>toggleStar(e,q).catch(err=>notify(err.message)));bind('editAnswer',editAnswer);bind('exitSession',exitSession);bind('previous',()=>navigate(-1));bind('next',()=>{if(s.mode!=='eos'&&!s.submitted)checkAnswer();else navigate(1);});bind('checkAnswer',checkAnswer);bind('zoomQuestion',()=>{applyQuestionZoom(Math.abs(getZoomScale(s)-1)>0.005?1:1.5);});bindQuestionZoom();bind('submit',()=>s.submitted?showResult():confirmSubmit());bind('restart',()=>{if(confirm('Bắt đầu lượt mới cho bộ đề này?')){session.running=false;startSession(e,s.mode,true,false,null,Boolean(s.shuffled),Boolean(s.shuffleOptions));}});bind('resetQuestion',resetQuestion);
     bind('questionType',()=>{if(isReview)return;q.type=q.type==='multi'?'single':'multi';s.answers[q.index]=[];renderSession();saveSession().catch(()=>{});});
     $('optionCount').onchange=evt=>{
@@ -1178,9 +1226,9 @@
     }
     return `<div class="ai-bar"><button id="askAiBtn" type="button" class="ai-trigger">🤖 Hỏi AI kiểm tra câu này</button>${err?`<span class="small ai-err">${esc(err)}</span>`:''}</div>`;
   }
-  function feedbackHTML(q,status){const label=status==='correct'?'Chính xác. Tiếp tục nào!':status==='wrong'?'Chưa đúng — cùng xem lại.':'Câu này chưa có đáp án để chấm.';const shPerm=optionMapFor(session,q);const dispAns=q.answer?(shPerm?q.answer.map(a=>origToDisplayLetter(session,q,a)).sort().join(', '):q.answer.join(', ')):'Chưa xác định';const origSuffix=q.answer&&shPerm?' <span class="muted">(gốc: '+q.answer.join(', ')+')</span>':'';const counts=Object.entries(q.community.counts).map(([k,v])=>k+': '+v).join(' · ');const sourceNote=q.community.verified?'Đã đánh dấu xác minh trong dữ liệu.':q.answerMethod==='manual'?(q.manualUpdatedBy?'Đáp án do '+esc(q.manualUpdatedBy)+' cập nhật (đồng bộ Cloud).':'Đáp án do bạn xác nhận trong thư viện.'):'Tham khảo từ dữ liệu cộng đồng; chưa được xác minh.';return `<section class="answer-feedback ${status}"><div class="row space"><h3>${label}</h3>${!session.submitted?'<button id="resetQuestion" class="text-btn">Làm lại câu · R</button>':''}</div><p>${q.answer?'Đáp án trong dữ liệu: <strong>'+dispAns+'</strong>'+origSuffix+'. ':''}${sourceNote}</p>${counts?'<p class="muted">Số người chọn: '+esc(counts)+'</p>':''}${q.explanation?'<p style="margin-top:10px">'+esc(q.explanation)+'</p>':''}${aiBoxHTML(session.exam,q)}<button id="toggleDiscussion" class="text-btn" style="margin-top:12px">Xem / ẩn bình luận và ảnh thảo luận</button><div id="discussion" class="comments-panel"><h4>BÌNH LUẬN TRONG DỮ LIỆU</h4>${q.comments.length?q.comments.slice(0,30).map(c=>'<div class="comment"><strong>'+esc(c.author||'Bình luận')+'</strong>'+esc(c.text)+'</div>').join(''):'<p class="small">Không có bình luận.</p>'}${q.comments.length>30?'<p class="small">Hiển thị 30/'+q.comments.length+' bình luận. Toàn bộ vẫn có trong manifest.</p>':''}${q.full?'<img id="fullReviewImage" class="full-image" alt="Ảnh ghép và bình luận gốc">':''}</div></section>`;}
+  function feedbackHTML(q,status){const label=status==='correct'?'Chính xác. Tiếp tục nào!':status==='wrong'?'Chưa đúng — cùng xem lại.':'Câu này chưa có đáp án để chấm.';const shPerm=optionMapFor(session,q);const dispAns=q.answer?(shPerm?q.answer.map(a=>origToDisplayLetter(session,q,a)).sort().join(', '):q.answer.join(', ')):'Chưa xác định';const origSuffix=q.answer&&shPerm?' <span class="muted">(gốc: '+q.answer.join(', ')+')</span>':'';const counts=Object.entries(q.community.counts).map(([k,v])=>k+': '+v).join(' · ');const sourceNote=q.community.verified?'Đã đánh dấu xác minh trong dữ liệu.':q.answerMethod==='manual'?(q.manualUpdatedBy?'Đáp án do '+esc(q.manualUpdatedBy)+' cập nhật (đồng bộ Cloud).':'Đáp án do bạn xác nhận trong thư viện.'):'Tham khảo từ dữ liệu cộng đồng; chưa được xác minh.';return `<section class="answer-feedback ${status}"><div class="row space"><h3>${label}</h3>${!session.submitted?'<button id="resetQuestion" class="text-btn">Làm lại câu · R</button>':''}</div><p>${q.answer?'Đáp án trong dữ liệu: <strong>'+dispAns+'</strong>'+origSuffix+'. ':''}${sourceNote}</p>${counts?'<p class="muted">Số người chọn: '+esc(counts)+'</p>':''}${q.explanation?'<p style="margin-top:10px">'+esc(q.explanation)+'</p>':''}${aiBoxHTML(session.exam,q)}<button id="toggleDiscussion" class="text-btn" style="margin-top:12px">Xem / ẩn bình luận và ảnh thảo luận</button><div id="discussion" class="comments-panel" ${session.mode==='practice-v2'?'hidden':''}><h4>BÌNH LUẬN TRONG DỮ LIỆU</h4>${q.comments.length?q.comments.slice(0,30).map(c=>'<div class="comment"><strong>'+esc(c.author||'Bình luận')+'</strong>'+esc(c.text)+'</div>').join(''):'<p class="small">Không có bình luận.</p>'}${q.comments.length>30?'<p class="small">Hiển thị 30/'+q.comments.length+' bình luận. Toàn bộ vẫn có trong manifest.</p>':''}${q.full?'<img id="fullReviewImage" class="full-image" alt="Ảnh ghép và bình luận gốc">':''}</div></section>`;}
   function editAnswer(){
-    if(!session||session.mode==='eos'||session.submitted||(v2Frame?.pending&&!v2Frame.original))return;
+    if(!session||session.mode==='eos'||session.submitted||(v2Frame&&!v2Frame.parts&&!v2Frame.original))return;
     const q=session.exam.questions[session.current];clearTimeout(autoTimer);
     openModal('<span class="eyebrow">ĐÁP ÁN XÁC NHẬN CHUNG</span><h2>'+q.label+' · Xác nhận / sửa đáp án</h2><p>Nhập đáp án đúng bạn đã đối chiếu (có thể nhập nhiều lựa chọn như A,C). Đáp án mới sẽ được lưu vào đề và đồng bộ lên Supabase Cloud cho mọi người.</p><label class="form-field">Đáp án A–F<input id="manualAnswer" maxlength="20" value="'+esc((q.answer||[]).map(a=>origToDisplayLetter(session,q,a)).sort().join(','))+'" placeholder="Ví dụ: B hoặc A,C"></label><div class="modal-actions"><button id="cancelManual">Đóng</button><button id="saveManual" class="primary">Lưu đáp án</button></div>');
     bind('cancelManual',closeModal);bind('saveManual',async()=>{
@@ -1195,11 +1243,11 @@
       notify('Đã cập nhật đáp án '+q.label+(synced?' · đã đồng bộ Cloud cho mọi người.':' (đã lưu trên máy).'));
     });
   }
-  function choose(letter){if(!session||(v2Frame?.pending&&!v2Frame.original))return;const q=session.exam.questions[session.current];if(feedbackVisible(q)||!q.options.includes(letter))return;const orig=displayToOrigLetter(session,q,letter);session.answers[q.index]=C.selection(session.exam,q,orig,session.answers[q.index]);renderSession();saveSession().catch(()=>{});}
+  function choose(letter){if(!session||(v2Frame&&!v2Frame.parts&&!v2Frame.original))return;const q=session.exam.questions[session.current];if(feedbackVisible(q)||!q.options.includes(letter))return;const orig=displayToOrigLetter(session,q,letter);session.answers[q.index]=C.selection(session.exam,q,orig,session.answers[q.index]);renderSession();saveSession().catch(()=>{});}
   function jump(index,force=false){if(!session)return;const now=performance.now();if(!force&&now<navLockUntil)return;clearTimeout(autoTimer);navLockUntil=now+220;questionTimerKey=null;questionReadyAt=null;lastSpeedResult=null;session.current=index;renderSession();saveSession().catch(()=>{});}
   function navigate(step,force=false){const now=performance.now();if(!force&&now<navLockUntil)return;clearTimeout(autoTimer);const list=indices();if(!list.length){notify('Không có câu phù hợp.');return;}const at=list.indexOf(session.current);jump(list[(at+step+list.length)%list.length],force);}
   async function checkAnswer(){
-    if(!session||session.mode==='eos'||session.submitted||(v2Frame?.pending&&!v2Frame.original))return;
+    if(!session||session.mode==='eos'||session.submitted||(v2Frame&&!v2Frame.parts&&!v2Frame.original))return;
     const now=performance.now();
     if(now<navLockUntil)return;
     const q=session.exam.questions[session.current];
