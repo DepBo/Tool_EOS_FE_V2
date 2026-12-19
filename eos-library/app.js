@@ -1446,7 +1446,20 @@
         bind('switchToNew',()=>{studiedFilter.status='new';$('studiedStatus').value='new';show();});
         return;
       }
-      $('studiedRows').innerHTML=`<div class="table-wrap"><table><thead><tr><th>Bộ đề</th><th>Trạng thái</th><th>Chế độ & tiến độ</th><th>Kết quả</th><th>Học gần nhất</th><th>Thao tác</th></tr></thead><tbody>${rows.map(x=>{
+      const pageSize=Number(studiedFilter.pageSize)||15;
+      const totalPages=Math.max(1,Math.ceil(rows.length/pageSize));
+      const page=Math.min(totalPages,Math.max(1,Number(studiedFilter.page)||1));
+      studiedFilter.page=page;
+      const start=(page-1)*pageSize,pageRows=rows.slice(start,start+pageSize);
+      const pageList=()=>{
+        if(totalPages<=7)return Array.from({length:totalPages},(_,i)=>i+1);
+        const set=new Set([1,totalPages,page-1,page,page+1].filter(p=>p>=1&&p<=totalPages));
+        const sorted=[...set].sort((a,b)=>a-b),out=[];
+        for(let i=0;i<sorted.length;i++){if(i>0&&sorted[i]-sorted[i-1]>1)out.push('…');out.push(sorted[i]);}
+        return out;
+      };
+      const pagerHtml=rows.length?`<div class="pagination"><span class="small muted">Hiển thị ${start+1}–${Math.min(start+pageRows.length,rows.length)} / ${rows.length} bộ đề</span><div class="row pagination-controls"><select id="studiedPageSize" aria-label="Số bộ đề mỗi trang" class="page-size-select">${[10,15,25,50].map(n=>`<option value="${n}" ${n===pageSize?'selected':''}>${n} / trang</option>`).join('')}</select>${totalPages>1?`<div class="page-btns"><button type="button" class="page-btn" data-page="${page-1}" ${page<=1?'disabled':''}>← Trước</button>${pageList().map(p=>p==='…'?'<span class="page-ellipsis">…</span>':`<button type="button" class="page-btn ${p===page?'active':''}" data-page="${p}">${p}</button>`).join('')}<button type="button" class="page-btn" data-page="${page+1}" ${page>=totalPages?'disabled':''}>Sau →</button></div>`:''}</div></div>`:'';
+      $('studiedRows').innerHTML=`<div class="table-wrap"><table><thead><tr><th>Bộ đề</th><th>Trạng thái</th><th>Chế độ & tiến độ</th><th>Kết quả</th><th>Học gần nhất</th><th>Thao tác</th></tr></thead><tbody>${pageRows.map(x=>{
         const statusBadge=x.status==='done'?'<span class="badge done">✓ Đã học</span>':x.status==='progress'?'<span class="badge progress">Đang làm dở</span>':'<span class="badge fresh">Chưa học</span>';
         const activeText=x.active.map(s=>`${modeLabel(s.mode)} (${Object.keys(s.answers||{}).length}/${x.questionsCount} câu)`).join(' · ');
         const modeText=activeText?(x.attempts.length?`${x.modes.map(modeLabel).join(' + ')} · Đang dở: ${activeText}`:activeText):(x.modes.length?x.modes.map(modeLabel).join(' + '):'—');
@@ -1454,12 +1467,14 @@
         const timeText=x.lastAt?new Date(x.lastAt).toLocaleString('vi-VN'):(x.status==='progress'?'Đã lưu tiến độ':'—');
         const action=x.inLibrary?`<button class="small ${x.status==='new'?'primary':''}" data-open-exam="${esc(x.id)}">${x.status==='progress'?'Học tiếp':'Mở đề'}</button>`:'<span class="small muted">Đã xóa</span>';
         return `<tr><td class="wrap-cell"><strong>${esc(x.title)}</strong><small>${esc(x.subject)}${x.year?' · '+esc(x.year):''}${x.questionsCount?' · '+x.questionsCount+' câu':''}${x.inLibrary?'':' · Đã xóa khỏi thư viện'}</small></td><td>${statusBadge}</td><td>${esc(modeText)}</td><td>${esc(scoreText)}</td><td>${esc(timeText)}</td><td>${action}</td></tr>`;
-      }).join('')}</tbody></table></div>`;
+      }).join('')}</tbody></table></div>${pagerHtml}`;
       $('studiedRows').querySelectorAll('[data-open-exam]').forEach(b=>b.onclick=()=>showExam(b.dataset.openExam));
+      $('studiedRows').querySelectorAll('[data-page]').forEach(b=>b.onclick=()=>{const target=Number(b.dataset.page);if(target>=1&&target<=totalPages&&target!==page){studiedFilter.page=target;show();$('studiedRows').scrollIntoView({behavior:'smooth',block:'start'});}});
+      if($('studiedPageSize'))$('studiedPageSize').onchange=e=>{studiedFilter.pageSize=Number(e.target.value)||15;studiedFilter.page=1;show();};
     };
-    $('studiedSearch').oninput=e=>{studiedFilter.search=e.target.value;show();};
-    $('studiedSubject').onchange=e=>{studiedFilter.subject=e.target.value;show();};
-    $('studiedStatus').onchange=e=>{studiedFilter.status=e.target.value;show();};
+    $('studiedSearch').oninput=e=>{studiedFilter.search=e.target.value;studiedFilter.page=1;show();};
+    $('studiedSubject').onchange=e=>{studiedFilter.subject=e.target.value;studiedFilter.page=1;show();};
+    $('studiedStatus').onchange=e=>{studiedFilter.status=e.target.value;studiedFilter.page=1;show();};
     show();
   }
   function renderHistory(){

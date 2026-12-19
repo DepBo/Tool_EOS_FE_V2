@@ -326,6 +326,15 @@ html[data-theme="dark"] .opt-shuffle-btn.active{background:#173629;border-color:
 .ocr-prep-pct{min-width:44px;text-align:right;font-size:14px;font-variant-numeric:tabular-nums;color:var(--green)}
 html[data-theme="dark"] .ocr-prep-pct{color:#7ee0b6}
 
+.pagination{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:14px}
+.pagination-controls{gap:10px}
+.page-size-select{padding:7px 10px;font-size:12px;border-radius:8px}
+.page-btns{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.page-btn{padding:7px 11px;font-size:12px;min-width:34px;border-radius:8px}
+.page-btn.active{background:var(--green);color:#fff;border-color:var(--green);font-weight:700}
+.page-btn.active:hover:not(:disabled){background:#10513e}
+.page-ellipsis{padding:0 4px;color:var(--muted);font-size:12px;user-select:none}
+
 /* Practice v2: the original pixels sit inside native answer buttons. */
 .v2-card{border:1px solid #93bda8;border-radius:12px;margin:-10px 0 20px;overflow:hidden;background:#f3faf5}
 .v2-launch{display:flex;align-items:center;width:100%;gap:14px;text-align:left;background:transparent;border:0;border-radius:0;padding:16px 20px}
